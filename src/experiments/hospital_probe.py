@@ -239,3 +239,27 @@ def run_hospital_probe(cfg: HospitalProbeConfig) -> dict[str, Any]:
     (cfg.output_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
     return summary
+def __post_init__(self) -> None:
+        self.tar_path = Path(self.tar_path)
+        self.output_dir = Path(self.output_dir)
+        if self.cache_dir is not None:
+            self.cache_dir = Path(self.cache_dir)
+
+        if self.extract_cache and self.cache_dir is None:
+            raise ValueError("cache_dir must be set when extract_cache is True")
+        if self.samples_per_patient <= 0:
+            raise ValueError("samples_per_patient must be positive")
+        if self.n_splits < 2:
+            raise ValueError("n_splits must be at least 2")
+        if self.num_centers < 2:
+            raise ValueError("num_centers must be at least 2")
+        if self.epochs <= 0:
+            raise ValueError("epochs must be positive")
+        if self.batch_size <= 0:
+            raise ValueError("batch_size must be positive")
+        if self.learning_rate <= 0:
+            raise ValueError("learning_rate must be positive")
+        if self.weight_decay < 0:
+            raise ValueError("weight_decay must be non-negative")
+        if self.num_workers < 0:
+            raise ValueError("num_workers must be non-negative")

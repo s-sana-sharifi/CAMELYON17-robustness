@@ -1,4 +1,3 @@
-"""Reusable PyTorch training, evaluation, and checkpointing utilities."""
 
 from __future__ import annotations
 
@@ -11,6 +10,11 @@ import torch.nn as nn
 from sklearn.metrics import accuracy_score, balanced_accuracy_score
 from torch.utils.data import DataLoader
 
+import hashlib 
+import json
+def checkpoint_fingerprint(spec: dict[str, Any]) -> str:
+    raw = json.dumps(spec, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
 
 def resolve_device(device: str | None = None) -> torch.device:
     """Return the requested torch.device, defaulting to CUDA if available."""
@@ -112,25 +116,47 @@ def save_checkpoint(
     path: str | Path,
     model: nn.Module,
     metadata: dict[str, Any],
+    *,
+    expected_spec: dict[str, Any] | None = None,
 ) -> None:
-    """Save model state_dict alongside experiment metadata."""
     ckpt_path = Path(path)
     ckpt_path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    payload: dict[str, Any] = {
         "model_state_dict": model.state_dict(),
         "timestamp": time.time(),
         **metadata,
     }
+    if expected_spec is not None:
+        payload["config_spec"] = expected_spec
+        payload["config_hash"] = checkpoint_fingerprint(expected_spec)
     torch.save(payload, ckpt_path)
+
 
 
 def load_checkpoint(
     path: str | Path,
     model: nn.Module,
     device: torch.device,
+    *,
+    expected_spec: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Load model weights from a checkpoint file and return the full payload."""
-    payload = torch.load(Path(path), map_location=device, weights_only=False)
-    model.load_state_dict(payload["model_state_dict"])
+    ckpt_path = Path(path)
+    if not ckpt_path.is_file():
+        raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
+
+    payload = torch.load(ckpt_path, map_location=device, weights_only=False)
+    if not isinstance(payload, dict) or "model_state_dict" not in payload:
+        raise ValueError(f"Invalid checkpoint structure in {ckpt_path}")
+
+    if expected_spec is not None:
+        expected_hash = checkpoint_fingerprint(expected_spec)
+        stored_hash = payload.get("config_hash")
+        if stored_hash != expected_hash:
+            raise ValueError(
+                f"Checkpoint config mismatch for {ckpt_path.name}: "
+                f"expected {expected_hash}, found {stored_hash}"
+            )
+
+    model.load_state_dict(payload["model_state_dict"], strict=True)
     model.to(device)
     return payload

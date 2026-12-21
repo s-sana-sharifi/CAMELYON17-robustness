@@ -206,7 +206,26 @@ def aggregate_h2_results(
         "center_summary": center_summary,
     }
 
-
+def _checkpoint_spec(
+    cfg: H2ExperimentConfig,
+    *,
+    fold: int,
+    rho_train: float,
+    run_seed: int,
+    epochs: int,
+) -> dict[str, Any]:
+    return {
+        "architecture": "ResNet-18",
+        "pretrained": cfg.pretrained,
+        "num_classes": cfg.num_classes,
+        "fold": fold,
+        "rho_train": round(float(rho_train), 4),
+        "run_seed": run_seed,
+        "epochs": epochs,
+        "batch_size": cfg.batch_size,
+        "learning_rate": cfg.learning_rate,
+        "weight_decay": cfg.weight_decay,
+    }
 def run_spurious_correlation_experiment(cfg: H2ExperimentConfig) -> dict[str, Any]:
     """Execute the resume-safe, deterministically seeded H2 ERM matrix experiment."""
     set_seed(cfg.seed, deterministic=cfg.deterministic)
@@ -323,13 +342,19 @@ def run_spurious_correlation_experiment(cfg: H2ExperimentConfig) -> dict[str, An
                 num_classes=cfg.num_classes,
                 pretrained=cfg.pretrained,
             ).to(device)
-
+            spec = _checkpoint_spec(
+                cfg,
+                fold=fold,
+                rho_train=rho_train,
+                run_seed=run_seed,
+                epochs=epochs,
+            )
             if ckpt_path.is_file():
                 print(
                     f"[Resume] Fold {fold}, rho_train={rho_train:.2f} "
                     f"(seed={run_seed}) from {ckpt_path}"
                 )
-                payload = load_checkpoint(ckpt_path, model, device)
+                payload = load_checkpoint(ckpt_path, model, device, expected_spec= spec)
                 history = payload.get("history", [])
             else:
                 print(
@@ -374,8 +399,10 @@ def run_spurious_correlation_experiment(cfg: H2ExperimentConfig) -> dict[str, An
                         "learning_rate": cfg.learning_rate,
                         "weight_decay": cfg.weight_decay,
                         "architecture": "ResNet-18",
+                        **spec,
                         "history": history,
                     },
+                    expected_spec= spec,
                 )
 
             history_records.extend(history)
@@ -443,3 +470,38 @@ def run_spurious_correlation_experiment(cfg: H2ExperimentConfig) -> dict[str, An
         "history_df": history_df,
         **summaries,
     }
+def __post_init__(self) -> None:
+        self.tar_path = Path(self.tar_path)
+        self.h2_samples_dir = Path(self.h2_samples_dir)
+        self.output_dir = Path(self.output_dir)
+        if self.cache_dir is not None:
+            self.cache_dir = Path(self.cache_dir)
+
+        if self.extract_cache and self.cache_dir is None:
+            raise ValueError("cache_dir must be set when extract_cache is True")
+        if not self.folds or len(set(self.folds)) != len(self.folds):
+            raise ValueError("folds must be non-empty and unique")
+        if not self.rhos or len(set(self.rhos)) != len(self.rhos):
+            raise ValueError("rhos must be non-empty and unique")
+        if any(not (0.5 <= r <= 1.0) for r in self.rhos):
+            raise ValueError("all rho values must lie in [0.5, 1.0]")
+        if not self.centers or len(set(self.centers)) != len(self.centers):
+            raise ValueError("centers must be non-empty and unique")
+        if self.expected_per_center <= 0 or self.expected_per_tumor <= 0:
+            raise ValueError("expected_per_center and expected_per_tumor must be positive")
+        if self.expected_rows_per_csv != len(self.centers) * self.expected_per_center:
+            raise ValueError("expected_rows_per_csv must equal len(centers) * expected_per_center")
+        if self.expected_rows_per_csv != 2 * self.expected_per_tumor:
+            raise ValueError("expected_rows_per_csv must equal 2 * expected_per_tumor")
+        if self.num_classes < 2:
+            raise ValueError("num_classes must be at least 2")
+        if self.epochs <= 0:
+            raise ValueError("epochs must be positive")
+        if self.batch_size <= 0:
+            raise ValueError("batch_size must be positive")
+        if self.learning_rate <= 0:
+            raise ValueError("learning_rate must be positive")
+        if self.weight_decay < 0:
+            raise ValueError("weight_decay must be non-negative")
+        if self.num_workers < 0:
+            raise ValueError("num_workers must be non-negative")
