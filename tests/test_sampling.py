@@ -159,4 +159,3 @@ def test_seed_must_be_integer():
             n_samples=5,
             seed="42",
         )
-```
