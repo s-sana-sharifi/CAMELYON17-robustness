@@ -1,1 +1,0 @@
-"""Publication-ready figure generation."""
