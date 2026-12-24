@@ -1,17 +1,17 @@
-# Frozen protocol configuration for the H2 Spurious Correlation ERM Matrix
+# H2 erm matirx settings
 data:
-  tar_path: "data/camelyon17_v1.0.tar"
-  h2_samples_dir: "results/h2_samples"
-  cache_dir: "outputs/cache/h2_patches"
+  tar_path: data/camelyon17_v1.0.tar
+  h2_samples_dir: results/h2_samples
+  cache_dir: 'outputs/cache/h2_patches'
   extract_cache: true
 
 protocol:
   folds: [0, 1, 2, 3, 4]
-  rhos: [0.50, 0.75, 0.90, 1.00]
+  rhos: [0.5, 0.75, 0.9, 1.0]
   centers: [0, 1, 2, 3, 4]
   expected_rows_per_csv: 1000
   expected_per_center: 200
-  expected_per_tumor: 500
+  expected_per_tumor: 500 # 50/50 check
 
 model:
   pretrained: false
@@ -20,7 +20,7 @@ model:
 training:
   epochs: 5
   batch_size: 64
-  learning_rate: 1.0e-3
+  learning_rate: 0.001
   weight_decay: 1.0e-4
   num_workers: 2
   seed: 42

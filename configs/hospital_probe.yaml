@@ -1,7 +1,6 @@
-# Configuration for the 5-fold patient-grouped Hospital Probe experiment (H1)
 data:
-  tar_path: "data/camelyon17_v1.0.tar"
-  cache_dir: "outputs/cache/hospital_probe_patches"
+  tar_path: data/camelyon17_v1.0.tar
+  cache_dir: outputs/cache/hospital_probe_patches
   extract_cache: true
   samples_per_patient: 500
   n_splits: 5
@@ -9,13 +8,12 @@ data:
 model:
   num_centers: 5
   pretrained: true
-
 training:
   epochs: 5
   batch_size: 64
-  learning_rate: 1.0e-4
+  learning_rate: 0.0001
   weight_decay: 1.0e-4
-  num_workers: 2
+  num_workers: 2 # dont set too high on windwos
   seed: 42
   deterministic: true
 

@@ -1,7 +1,6 @@
-# Default paths for CAMELYON17-WILDS data
 dataset:
-  tar_path: "data/camelyon17_v1.0.tar"
-  root_dir: "data/camelyon17_v1.0"
+  tar_path: data/camelyon17_v1.0.tar
+  root_dir: data/camelyon17_v1.0
   metadata_filename: "metadata.csv"
-  patches_dirname: "patches"
-  tar_prefix: "camelyon17_v1.0"
+  patches_dirname: patches
+  tar_prefix: 'camelyon17_v1.0'
