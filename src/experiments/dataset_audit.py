@@ -1,91 +1,78 @@
-"""Reproducible CAMELYON17 dataset audit pipeline (migrated from notebook 01)."""
-
-from __future__ import annotations
-
 import json
 from pathlib import Path
-from typing import Any
 
+from src.utils.tar_cache import read_metadata_from_tar
 from src.data.audit import (
-    center_label_distribution,
-    check_metadata_consistency,
     load_metadata,
+    summarize_dataset,
+    summarize_official_splits,
+    summarize_centers,
+    summarize_labels,
+    center_label_distribution,
+    tumor_probability_by_center,
     patient_structure,
     slide_structure,
-    summarize_centers,
-    summarize_dataset,
-    summarize_labels,
+    check_metadata_consistency,
     summarize_official_split_overlap,
-    summarize_official_splits,
-    tumor_probability_by_center,
     verify_image_metadata_integrity,
 )
-from src.utils.tar_cache import read_metadata_from_tar
 
 
-def run_dataset_audit(
-    *,
-    metadata_path: str | Path | None = None,
-    tar_path: str | Path | None = None,
-    patches_root: str | Path | None = None,
-    output_dir: str | Path | None = None,
-) -> dict[str, Any]:
-    """Run structural, split, label, and optional image-file integrity checks."""
+def run_dataset_audit(*, metadata_path=None, tar_path=None, patches_root=None, output_dir=None):
     if metadata_path is not None:
-        metadata = load_metadata(metadata_path)
+        df = load_metadata(metadata_path)
     elif tar_path is not None:
-        metadata = read_metadata_from_tar(tar_path)
+        df = read_metadata_from_tar(tar_path)
     else:
-        raise ValueError("Provide either `metadata_path` or `tar_path`.")
+        raise ValueError("pass either metadata_path or tar_path")
 
-    dataset_summary = summarize_dataset(metadata)
-    official_splits = summarize_official_splits(metadata)
-    center_summary = summarize_centers(metadata)
-    label_summary = summarize_labels(metadata)
-    center_tumor = center_label_distribution(metadata)
-    tumor_prob = tumor_probability_by_center(metadata)
-    patients = patient_structure(metadata)
-    slides = slide_structure(metadata)
-    consistency_issues = check_metadata_consistency(metadata)
-    patient_split_overlap = summarize_official_split_overlap(metadata, group_col="patient")
-    slide_split_overlap = summarize_official_split_overlap(metadata, group_col="slide")
+    ds_summary = summarize_dataset(df)
+    off_splits = summarize_official_splits(df)
+    center_sum = summarize_centers(df)
+    label_sum = summarize_labels(df)
+    center_tumor = center_label_distribution(df)
+    tumor_prob = tumor_probability_by_center(df)
+    patients = patient_structure(df)
+    slides = slide_structure(df)
+    issues = check_metadata_consistency(df)
+    pat_ovlp = summarize_official_split_overlap(df, group_col="patient")
+    sl_ovlp = summarize_official_split_overlap(df, group_col='slide')
 
-    image_integrity: dict[str, Any] | None = None
+    # skip disk check unless patches_root is passed (slow on full dump)
+    img_check = None
     if patches_root is not None:
-        image_integrity = verify_image_metadata_integrity(metadata, patches_root)
+        img_check = verify_image_metadata_integrity(df, patches_root)
 
-    report: dict[str, Any] = {
-        "dataset_summary": dataset_summary,
-        "consistency_issues": consistency_issues,
-        "patient_split_overlap": patient_split_overlap,
-        "slide_split_overlap": slide_split_overlap,
-        "image_integrity": image_integrity,
+    rep = {
+        "dataset_summary": ds_summary,
+        "consistency_issues": issues,
+        "patient_split_overlap": pat_ovlp,
+        "slide_split_overlap": sl_ovlp,
+        "image_integrity": img_check,
     }
 
     if output_dir is not None:
         out = Path(output_dir)
         out.mkdir(parents=True, exist_ok=True)
-        official_splits.to_csv(out / "official_splits.csv", index=False)
-        center_summary.to_csv(out / "center_summary.csv", index=False)
-        label_summary.to_csv(out / "label_summary.csv", index=False)
+        off_splits.to_csv(out / "official_splits.csv", index=False)
+        center_sum.to_csv(out / "center_summary.csv", index=False)
+        label_sum.to_csv(out / "label_summary.csv", index=False)
         center_tumor.to_csv(out / "center_label_distribution.csv", index=False)
         tumor_prob.to_csv(out / "tumor_probability_by_center.csv", index=False)
         patients.to_csv(out / "patient_structure.csv", index=False)
         slides.to_csv(out / "slide_structure.csv", index=False)
-        (out / "audit_report.json").write_text(
-            json.dumps(report, indent=2),
-            encoding="utf-8",
-        )
+        (out / "audit_report.json").write_text(json.dumps(rep, indent=2), encoding="utf-8")
 
-    return {
-        "report": report,
+    res = {
+        "report": rep,
         "tables": {
-            "official_splits": official_splits,
-            "center_summary": center_summary,
-            "label_summary": label_summary,
+            "official_splits": off_splits,
+            "center_summary": center_sum,
+            "label_summary": label_sum,
             "center_tumor": center_tumor,
             "tumor_probability_by_center": tumor_prob,
             "patient_structure": patients,
             "slide_structure": slides,
         },
     }
+    return res
