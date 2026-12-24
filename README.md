@@ -1,31 +1,34 @@
-# Robust Medical Image Classification under Distribution Shift
+# camelyon17-robustness
 
-Research project on hospital-specific spurious correlations, distribution shift, and robustness in **CAMELYON17-WILDS**.
+Code for looking at hospital-specific spurious correlations and distribution shift on CAMELYON17-WILDS.
 
-## Setup
+## setup
 
 ```bash
 pip install -e ".[dev]"
 pytest
 ```
 
-## Running Reproducible Experiments
+## Experiments
 
-### 1. Dataset Audit
+### Dataset audit
+
 ```bash
 python -m scripts.run_dataset_audit --tar-path data/camelyon17_v1.0.tar --output-dir outputs/dataset_audit
 ```
 
-### 2. Hospital Probe (H1, 5-Fold Patient-Grouped CV)
+### Hospital probe (H1, 5-fold patient CV)
+
 ```bash
 python -m scripts.run_hospital_probe --config configs/hospital_probe.yaml
 ```
 
-### 3. Spurious Correlation ERM Matrix (H2)
+### Spurious correlation matrix (H2)
+
 ```bash
-# Quick 1-fold, 1-epoch smoke test
+# quick test (1 fold, 1 epch)
 python -m scripts.run_spurious_correlation --config configs/spurious_correlation.yaml --dry-run
 
-# Full 20-model, 80-evaluation matrix (resume-safe & deterministically seeded per cell)
+# full run (20 models, resumes if stopped)
 python -m scripts.run_spurious_correlation --config configs/spurious_correlation.yaml
 ```

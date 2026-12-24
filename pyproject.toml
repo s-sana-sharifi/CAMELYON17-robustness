@@ -5,19 +5,19 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "camelyon17-robustness"
 version = "0.1.0"
-description = "Hospital-specific spurious correlations, distribution shift, and robustness in CAMELYON17."
+description = "CAMELYON17 hospital shift and spurious correlation experiments"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "numpy",
-    "pandas",
-    "pillow",
-    "pyyaml",
-    "scikit-learn",
     "torch",
     "torchvision",
+    "numpy",
+    "pandas",
+    "scikit-learn",
+    "pillow",
+    'pyyaml',
     "matplotlib",
-    "seaborn",
+    "seaborn"
 ]
 
 [project.optional-dependencies]
