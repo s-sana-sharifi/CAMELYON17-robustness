@@ -11,6 +11,7 @@ from torch.utils.data import DataLoader
 from sklearn.metrics import accuracy_score, balanced_accuracy_score
 
 from src.data.patch_dataset import PatchDataset, default_eval_transform
+from src.experiments.spurious import compute_alignment
 from src.models.probes import TumorClassifier
 from src.training.engine import (
     resolve_device,
@@ -99,6 +100,8 @@ def validate_h2_csv(
     expected_rows=1000,
     expected_per_center=200,
     expected_per_tumor=500,
+    expected_rho=None,
+    rho_tol=0.01,
 ):
     df = pd.read_csv(csv_path)
     if len(df) != expected_rows:
@@ -119,6 +122,11 @@ def validate_h2_csv(
         raise ValueError(f"{csv_path.name} has duplicate image_id values")
     if df.duplicated(subset=["patient", "node", "x_coord", "y_coord"]).any():
         raise ValueError(f"{csv_path.name} has duplicate patch coords")
+
+    if expected_rho is not None:
+        got_rho = compute_alignment(df)
+        if abs(got_rho - expected_rho) > rho_tol:
+            raise ValueError(f"{csv_path.name} alignment={got_rho:.3f}, expected ~{expected_rho:.2f}")
 
     return df
 
@@ -263,27 +271,42 @@ def run_spurious_correlation_experiment(cfg):
 
     int_recs = []
     tar_members = set()
+    pats_by_fold = {}
     for p in csvs:
+        parts = p.stem.split("_")
+        f_id = int(parts[1])
+        rho_val = float(parts[3])
+        part_name = parts[4]
+
         df = validate_h2_csv(
             p,
             centers=cfg.centers,
             expected_rows=cfg.expected_rows_per_csv,
             expected_per_center=cfg.expected_per_center,
             expected_per_tumor=cfg.expected_per_tumor,
+            expected_rho=rho_val,
         )
-        parts = p.stem.split("_")
+        pats_by_fold.setdefault((f_id, part_name), set()).update(df["patient"].unique())
+
         int_recs.append(
             {
                 "file": p.name,
-                "fold": int(parts[1]),
-                "rho": float(parts[3]),
-                "partition": parts[4],
+                "fold": f_id,
+                "rho": rho_val,
+                "partition": part_name,
                 "rows": len(df),
                 "status": "PASS",
             }
         )
         for _, row in df.iterrows():
             tar_members.add(make_tar_member_from_row(row))
+
+    for f_id in active_folds:
+        tr_p = pats_by_fold.get((f_id, "train"), set())
+        va_p = pats_by_fold.get((f_id, "val"), set())
+        ovlp = tr_p & va_p
+        if ovlp:
+            raise ValueError(f"patient leakage in fold {f_id}: {len(ovlp)} shared patients")
 
     pd.DataFrame(int_recs).to_csv(cfg.output_dir / "integrity_summary.csv", index=False)
 
