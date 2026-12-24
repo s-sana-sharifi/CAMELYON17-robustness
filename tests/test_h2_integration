@@ -10,7 +10,12 @@ import torch.nn as nn
 from PIL import Image
 
 from src.experiments import spurious_correlation as sc
-from src.experiments.spurious_correlation import H2ExperimentConfig, run_spurious_correlation_experiment
+from src.experiments.spurious import PREFERRED_TUMOR_BY_CENTER
+from src.experiments.spurious_correlation import (
+    H2ExperimentConfig,
+    run_spurious_correlation_experiment,
+    validate_h2_csv,
+)
 from src.utils.tar_cache import make_tar_member_name
 
 
@@ -42,11 +47,15 @@ def _build_synthetic_h2_fixture(root):
                 rows = []
                 idx = 0
                 for c in range(5):
+                    pref = PREFERRED_TUMOR_BY_CENTER[c]
+                    if pref is None:
+                        labels = [0, 0, 1, 1]
+                    else:
+                        n_pref = int(round(4 * rho))
+                        labels = [pref] * n_pref + [1 - pref] * (4 - n_pref)
+
                     for k in range(4):
-                        if k < 2:
-                            tumor = 0
-                        else:
-                            tumor = 1
+                        tumor = labels[k]
                         pat = c * 10 + part_idx * 2 + (k // 2)
                         node = k % 2
                         x = 100 + idx * 10
@@ -155,3 +164,45 @@ def test_h2_end_to_end_resume_and_guard(tmp_path, monkeypatch):
     )
     with pytest.raises(ValueError, match="config mismatch"):
         run_spurious_correlation_experiment(bad_cfg)
+
+
+def test_h2_rejects_bad_alignment_and_patient_leakage(tmp_path):
+    tar_path, samples_dir = _build_synthetic_h2_fixture(tmp_path)
+
+    rho50_csv = samples_dir / "fold_0_rho_0.50_train.csv"
+    with pytest.raises(ValueError, match="alignment"):
+        validate_h2_csv(
+            rho50_csv,
+            expected_rows=20,
+            expected_per_center=4,
+            expected_per_tumor=10,
+            expected_rho=0.90,
+        )
+
+    val_csv = samples_dir / "fold_0_rho_0.50_val.csv"
+    val_df = pd.read_csv(val_csv)
+    tr_df = pd.read_csv(rho50_csv)
+    val_df.loc[0, "patient"] = tr_df.loc[0, "patient"]
+    val_df.to_csv(val_csv, index=False)
+
+    cfg = H2ExperimentConfig(
+        tar_path=tar_path,
+        h2_samples_dir=samples_dir,
+        output_dir=tmp_path / "leak_out",
+        cache_dir=tmp_path / "leak_cache",
+        extract_cache=False,
+        folds=[0],
+        rhos=[0.5, 0.75],
+        centers=[0, 1, 2, 3, 4],
+        expected_rows_per_csv=20,
+        expected_per_center=4,
+        expected_per_tumor=10,
+        epochs=1,
+        batch_size=8,
+        num_workers=0,
+        seed=42,
+        dry_run=True,
+        device="cpu",
+    )
+    with pytest.raises(ValueError, match="patient leakage"):
+        run_spurious_correlation_experiment(cfg)
