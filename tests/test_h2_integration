@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import io
 import tarfile
 from pathlib import Path
@@ -12,15 +10,13 @@ import torch.nn as nn
 from PIL import Image
 
 from src.experiments import spurious_correlation as sc
-from src.experiments.spurious_correlation import (
-    H2ExperimentConfig,
-    run_spurious_correlation_experiment,
-)
+from src.experiments.spurious_correlation import H2ExperimentConfig, run_spurious_correlation_experiment
 from src.utils.tar_cache import make_tar_member_name
 
 
+# tiny net so test runs fast on cpu
 class _TinyClassifier(nn.Module):
-    def __init__(self, num_classes: int = 2, pretrained: bool = False) -> None:
+    def __init__(self, num_classes=2, pretrained=False):
         super().__init__()
         self.net = nn.Sequential(
             nn.AdaptiveAvgPool2d(1),
@@ -28,69 +24,69 @@ class _TinyClassifier(nn.Module):
             nn.Linear(3, num_classes),
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x):
         return self.net(x)
 
 
-def _build_synthetic_h2_fixture(root: Path) -> tuple[Path, Path]:
+def _build_synthetic_h2_fixture(root):
     tar_path = root / "camelyon17_v1.0.tar"
     samples_dir = root / "h2_samples"
     samples_dir.mkdir(parents=True)
 
     rng = np.random.default_rng(7)
-    written_members: set[str] = set()
+    written = set()
 
     with tarfile.open(tar_path, "w") as tar:
         for rho in (0.50, 0.75):
             for part_idx, part in enumerate(("train", "val")):
                 rows = []
                 idx = 0
-                for center in range(5):
+                for c in range(5):
                     for k in range(4):
-                        tumor = 0 if k < 2 else 1
-                        patient = center * 10 + part_idx * 2 + (k // 2)
+                        if k < 2:
+                            tumor = 0
+                        else:
+                            tumor = 1
+                        pat = c * 10 + part_idx * 2 + (k // 2)
                         node = k % 2
-                        x_coord = 100 + idx * 10
-                        y_coord = 200 + int(rho * 100)
+                        x = 100 + idx * 10
+                        y = 200 + int(rho * 100)
                         rows.append(
                             {
                                 "image_id": part_idx * 1000 + int(rho * 100) * 10 + idx,
-                                "patient": patient,
+                                "patient": pat,
                                 "node": node,
-                                "x_coord": x_coord,
-                                "y_coord": y_coord,
+                                "x_coord": x,
+                                "y_coord": y,
                                 "tumor": tumor,
-                                "slide": center,
-                                "center": center,
+                                "slide": c,
+                                "center": c,
                                 "split": part_idx,
                             }
                         )
-                        member_name = make_tar_member_name(patient, node, x_coord, y_coord)
-                        if member_name not in written_members:
+                        m_name = make_tar_member_name(pat, node, x, y)
+                        if m_name not in written:
                             arr = rng.integers(0, 255, size=(16, 16, 3), dtype=np.uint8)
                             buf = io.BytesIO()
                             Image.fromarray(arr).save(buf, format="PNG")
-                            data = buf.getvalue()
-                            info = tarfile.TarInfo(name=member_name)
-                            info.size = len(data)
-                            tar.addfile(info, io.BytesIO(data))
-                            written_members.add(member_name)
+                            raw = buf.getvalue()
+                            info = tarfile.TarInfo(name=m_name)
+                            info.size = len(raw)
+                            tar.addfile(info, io.BytesIO(raw))
+                            written.add(m_name)
                         idx += 1
 
-                pd.DataFrame(rows).to_csv(
-                    samples_dir / f"fold_0_rho_{rho:.2f}_{part}.csv",
-                    index=False,
-                )
+                pd.DataFrame(rows).to_csv(samples_dir / f"fold_0_rho_{rho:.2f}_{part}.csv", index=False)
 
     return tar_path, samples_dir
 
 
-def test_h2_end_to_end_resume_and_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_h2_end_to_end_resume_and_guard(tmp_path, monkeypatch):
     monkeypatch.setattr(sc, "TumorClassifier", _TinyClassifier)
 
     tar_path, samples_dir = _build_synthetic_h2_fixture(tmp_path)
     out_dir = tmp_path / "h2_out"
-    cache_dir = tmp_path / "h2_cache"
+    cache_dir = tmp_path / 'h2_cache'
 
     cfg = H2ExperimentConfig(
         tar_path=tar_path,
@@ -99,7 +95,7 @@ def test_h2_end_to_end_resume_and_guard(tmp_path: Path, monkeypatch: pytest.Monk
         cache_dir=cache_dir,
         extract_cache=True,
         folds=[0],
-        rhos=[0.50, 0.75],
+        rhos=[0.5, 0.75],
         centers=[0, 1, 2, 3, 4],
         expected_rows_per_csv=20,
         expected_per_center=4,
@@ -114,32 +110,37 @@ def test_h2_end_to_end_resume_and_guard(tmp_path: Path, monkeypatch: pytest.Monk
 
     first = run_spurious_correlation_experiment(cfg)
     assert len(first["eval_df"]) == 4
-    assert (out_dir / "evaluation_results.csv").is_file()
-    assert (out_dir / "per_center_results.csv").is_file()
-    assert (out_dir / "training_history.csv").is_file()
-    assert (out_dir / "matrix_balanced_accuracy.csv").is_file()
-    assert (out_dir / "matrix_accuracy.csv").is_file()
-    assert (out_dir / "summary_by_condition.csv").is_file()
-    assert (out_dir / "run_manifest.json").is_file()
+    for fname in [
+        "evaluation_results.csv",
+        "per_center_results.csv",
+        "training_history.csv",
+        "matrix_balanced_accuracy.csv",
+        "matrix_accuracy.csv",
+        "summary_by_condition.csv",
+        "run_manifest.json",
+    ]:
+        assert (out_dir / fname).is_file()
+
     for stem in ("balanced_accuracy_matrix", "accuracy_matrix", "shift_degradation"):
         assert (out_dir / "figures" / f"{stem}.png").is_file()
         assert (out_dir / "figures" / f"{stem}.pdf").is_file()
 
-    def _forbid_retrain(*_args, **_kwargs):
-        raise AssertionError("train_one_epoch should not run when resuming from checkpoints")
+    # second run should reuse ckpts, not retrain
+    def _no_retrain(*args, **kwargs):
+        raise AssertionError("train_one_epoch should not run on resume")
 
-    monkeypatch.setattr(sc, "train_one_epoch", _forbid_retrain)
+    monkeypatch.setattr(sc, "train_one_epoch", _no_retrain)
     second = run_spurious_correlation_experiment(cfg)
     pd.testing.assert_frame_equal(first["eval_df"], second["eval_df"])
 
-    altered_cfg = H2ExperimentConfig(
+    bad_cfg = H2ExperimentConfig(
         tar_path=tar_path,
         h2_samples_dir=samples_dir,
         output_dir=out_dir,
         cache_dir=cache_dir,
         extract_cache=True,
         folds=[0],
-        rhos=[0.50, 0.75],
+        rhos=[0.5, 0.75],
         centers=[0, 1, 2, 3, 4],
         expected_rows_per_csv=20,
         expected_per_center=4,
@@ -153,4 +154,4 @@ def test_h2_end_to_end_resume_and_guard(tmp_path: Path, monkeypatch: pytest.Monk
         device="cpu",
     )
     with pytest.raises(ValueError, match="config mismatch"):
-        run_spurious_correlation_experiment(altered_cfg)
+        run_spurious_correlation_experiment(bad_cfg)

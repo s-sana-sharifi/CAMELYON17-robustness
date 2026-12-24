@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 from pathlib import Path
 
 import pytest
@@ -8,10 +6,10 @@ import torch.nn as nn
 
 from src.experiments.hospital_probe import HospitalProbeConfig
 from src.experiments.spurious_correlation import H2ExperimentConfig
-from src.training.engine import checkpoint_fingerprint, load_checkpoint, save_checkpoint
+from src.training.engine import checkpoint_fingerprint, save_checkpoint, load_checkpoint
 
 
-def _base_probe_kwargs(tmp_path: Path) -> dict:
+def _base_probe_kwargs(tmp_path):
     return {
         "tar_path": tmp_path / "camelyon17.tar",
         "output_dir": tmp_path / "out",
@@ -19,7 +17,7 @@ def _base_probe_kwargs(tmp_path: Path) -> dict:
     }
 
 
-def _base_h2_kwargs(tmp_path: Path) -> dict:
+def _base_h2_kwargs(tmp_path):
     return {
         "tar_path": tmp_path / "camelyon17.tar",
         "h2_samples_dir": tmp_path / "samples",
@@ -42,10 +40,10 @@ def _base_h2_kwargs(tmp_path: Path) -> dict:
         {"extract_cache": True, "cache_dir": None},
     ],
 )
-def test_hospital_probe_config_rejects_invalid_values(tmp_path: Path, bad_override: dict) -> None:
-    kwargs = {**_base_probe_kwargs(tmp_path), **bad_override}
+def test_hospital_probe_config_rejects_invalid_values(tmp_path, bad_override):
+    kw = {**_base_probe_kwargs(tmp_path), **bad_override}
     with pytest.raises(ValueError):
-        HospitalProbeConfig(**kwargs)
+        HospitalProbeConfig(**kw)
 
 
 @pytest.mark.parametrize(
@@ -67,14 +65,14 @@ def test_hospital_probe_config_rejects_invalid_values(tmp_path: Path, bad_overri
         {"extract_cache": True, "cache_dir": None},
     ],
 )
-def test_h2_config_rejects_invalid_values(tmp_path: Path, bad_override: dict) -> None:
-    kwargs = {**_base_h2_kwargs(tmp_path), **bad_override}
+def test_h2_config_rejects_invalid_values(tmp_path, bad_override):
+    kw = {**_base_h2_kwargs(tmp_path), **bad_override}
     with pytest.raises(ValueError):
-        H2ExperimentConfig(**kwargs)
+        H2ExperimentConfig(**kw)
 
 
-def test_checkpoint_roundtrip_and_mismatch_rejection(tmp_path: Path) -> None:
-    ckpt = tmp_path / "model.pt"
+def test_checkpoint_roundtrip_and_mismatch_rejection(tmp_path):
+    ckpt = tmp_path / 'model.pt'
     spec = {"fold": 0, "rho_train": 0.75, "epochs": 5, "lr": 1e-3}
 
     m1 = nn.Linear(4, 2)
@@ -85,13 +83,14 @@ def test_checkpoint_roundtrip_and_mismatch_rejection(tmp_path: Path) -> None:
     assert payload["config_hash"] == checkpoint_fingerprint(spec)
     assert torch.equal(m1.weight, m2.weight)
 
-    wrong_spec = {**spec, "epochs": 10}
+    # changing epochs should trigger hash mismtach
+    wrong = {**spec, "epochs": 10}
     with pytest.raises(ValueError, match="config mismatch"):
-        load_checkpoint(ckpt, m2, torch.device("cpu"), expected_spec=wrong_spec)
+        load_checkpoint(ckpt, m2, torch.device("cpu"), expected_spec=wrong)
 
 
-def test_corrupt_checkpoint_raises(tmp_path: Path) -> None:
-    bad_ckpt = tmp_path / "bad.pt"
-    torch.save({"fold": 0}, bad_ckpt)
-    with pytest.raises(ValueError, match="Invalid checkpoint"):
-        load_checkpoint(bad_ckpt, nn.Linear(4, 2), torch.device("cpu"))
+def test_corrupt_checkpoint_raises(tmp_path):
+    bad = tmp_path / "bad.pt"
+    torch.save({"fold": 0}, bad)
+    with pytest.raises(ValueError, match="invalid checkpoint"):
+        load_checkpoint(bad, nn.Linear(4, 2), torch.device("cpu"))
