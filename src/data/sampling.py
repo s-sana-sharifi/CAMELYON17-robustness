@@ -1,87 +1,30 @@
-"""Patient-balanced patch sampling utilities."""
-
-from __future__ import annotations
-
 import numpy as np
 import pandas as pd
 
 
-def sample_patches_by_patient(
-    metadata: pd.DataFrame,
-    n_samples: int,
-    seed: int,
-    patient_col: str = "patient",
-) -> pd.DataFrame:
-    """
-    Sample a fixed number of patches from each patient.
-
-    Sampling is performed without replacement and is deterministic for a
-    fixed random seed.
-
-    Parameters
-    ----------
-    metadata:
-        DataFrame containing one row per image patch.
-    n_samples:
-        Number of patches to sample from each patient.
-    seed:
-        Random seed used for reproducible sampling.
-    patient_col:
-        Column identifying the patient.
-
-    Returns
-    -------
-    pd.DataFrame
-        DataFrame containing exactly ``n_samples`` rows per patient.
-
-    Raises
-    ------
-    ValueError
-        If n_samples is not positive or if any patient has fewer than
-        n_samples available patches.
-    KeyError
-        If patient_col is not present in metadata.
-    """
+def sample_patches_by_patient(metadata, n_samples, seed, patient_col="patient"):
     if patient_col not in metadata.columns:
-        raise KeyError(
-            f"Patient column '{patient_col}' not found in metadata."
-        )
+        raise KeyError(f"column '{patient_col}' not in metadata")
 
     if n_samples <= 0:
-        raise ValueError("n_samples must be a positive integer.")
+        raise ValueError("n_samples must be positive")
 
     if not isinstance(seed, (int, np.integer)):
-        raise TypeError("seed must be an integer.")
+        raise TypeError("seed must be an int")
 
-    patient_counts = metadata[patient_col].value_counts()
-
-    insufficient_patients = patient_counts[
-        patient_counts < n_samples
-    ]
-
-    if not insufficient_patients.empty:
-        details = insufficient_patients.to_dict()
-        raise ValueError(
-            "Some patients have fewer than "
-            f"{n_samples} available patches: {details}"
-        )
+    cnts = metadata[patient_col].value_counts()
+    bad = cnts[cnts < n_samples]
+    if not bad.empty:
+        raise ValueError(f"some patients have fewer than {n_samples} patches: {bad.to_dict()}")
 
     rng = np.random.default_rng(seed)
+    idxs = []
 
-    sampled_indices: list = []
+    # preserve patient order from dataframe so sampling stays deterministic
+    for p in metadata[patient_col].drop_duplicates():
+        p_idx = metadata.index[metadata[patient_col] == p].to_numpy()
+        chosen = rng.choice(p_idx, size=n_samples, replace=False)
+        idxs.extend(chosen.tolist())
 
-    for patient in metadata[patient_col].drop_duplicates():
-        patient_indices = metadata.index[
-            metadata[patient_col] == patient
-        ].to_numpy()
-
-        selected_indices = rng.choice(
-            patient_indices,
-            size=n_samples,
-            replace=False,
-        )
-
-        sampled_indices.extend(selected_indices.tolist())
-
-    return metadata.loc[sampled_indices].copy()
-
+    out = metadata.loc[idxs].copy()
+    return out
