@@ -24,7 +24,6 @@ def derive_seed(base_seed, *keys):
 
 
 def set_seed(seed, *, deterministic=True):
-    os.environ["PYTHONHASHSEED"] = str(seed)
     if deterministic:
         # cublas needs this for determinstic matmul on cuda
         os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
