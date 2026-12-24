@@ -1,35 +1,29 @@
-"""Full H2 Spurious Correlation ERM Matrix pipeline (migrated from notebook 03)."""
-
-from __future__ import annotations
-
 import gc
 import time
-from collections.abc import Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field, asdict
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
-from sklearn.metrics import accuracy_score, balanced_accuracy_score
 from torch.utils.data import DataLoader
+from sklearn.metrics import accuracy_score, balanced_accuracy_score
 
 from src.data.patch_dataset import PatchDataset, default_eval_transform
 from src.models.probes import TumorClassifier
 from src.training.engine import (
-    evaluate_classifier,
-    load_checkpoint,
     resolve_device,
-    save_checkpoint,
     train_one_epoch,
+    evaluate_classifier,
+    save_checkpoint,
+    load_checkpoint,
 )
 from src.utils.reproducibility import (
+    set_seed,
     derive_seed,
     make_generator,
     make_worker_init_fn,
-    set_seed,
     write_run_manifest,
 )
 from src.utils.tar_cache import extract_tar_members_to_cache, make_tar_member_from_row
@@ -61,416 +55,7 @@ class H2ExperimentConfig:
     dry_run: bool = False
     device: str | None = None
 
-
-def validate_h2_csv(
-    csv_path: Path,
-    *,
-    centers: Sequence[int] = (0, 1, 2, 3, 4),
-    expected_rows: int = 1000,
-    expected_per_center: int = 200,
-    expected_per_tumor: int = 500,
-) -> pd.DataFrame:
-    """Verify row counts, center balance, tumor balance, and uniqueness for an H2 CSV."""
-    df = pd.read_csv(csv_path)
-    if len(df) != expected_rows:
-        raise ValueError(
-            f"{csv_path.name} has {len(df)} rows, expected exactly {expected_rows}."
-        )
-
-    center_counts = df["center"].value_counts().to_dict()
-    for c in centers:
-        if center_counts.get(c, 0) != expected_per_center:
-            raise ValueError(
-                f"{csv_path.name} center {c} count is {center_counts.get(c, 0)}, "
-                f"expected {expected_per_center}."
-            )
-
-    tumor_counts = df["tumor"].value_counts().to_dict()
-    if (
-        tumor_counts.get(0, 0) != expected_per_tumor
-        or tumor_counts.get(1, 0) != expected_per_tumor
-    ):
-        raise ValueError(
-            f"{csv_path.name} tumor counts invalid: {tumor_counts}, "
-            f"expected {expected_per_tumor} each."
-        )
-
-    if "Unnamed: 0" in df.columns and df["Unnamed: 0"].duplicated().any():
-        raise ValueError(f"{csv_path.name} contains duplicate row indices.")
-    if "image_id" in df.columns and df["image_id"].duplicated().any():
-        raise ValueError(f"{csv_path.name} contains duplicate image_id values.")
-    if df.duplicated(subset=["patient", "node", "x_coord", "y_coord"]).any():
-        raise ValueError(f"{csv_path.name} contains duplicate patch coordinates.")
-
-    return df
-
-
-def compute_per_center_metrics(
-    eval_results: dict[str, Any],
-    *,
-    fold: int,
-    rho_train: float,
-    rho_eval: float,
-    centers: Sequence[int] = (0, 1, 2, 3, 4),
-) -> list[dict[str, Any]]:
-    """Break down overall evaluation predictions into per-center accuracy metrics."""
-    preds = np.asarray(eval_results["preds"])
-    targets = np.asarray(eval_results["targets"])
-    center_arr = np.asarray(eval_results["centers"])
-
-    rows: list[dict[str, Any]] = []
-    for c in centers:
-        mask = center_arr == c
-        n_c = int(mask.sum())
-        if n_c == 0:
-            continue
-        c_preds = preds[mask]
-        c_targets = targets[mask]
-        c_acc = float(accuracy_score(c_targets, c_preds))
-        try:
-            c_bal_acc = float(balanced_accuracy_score(c_targets, c_preds))
-        except Exception:
-            c_bal_acc = float("nan")
-        rows.append(
-            {
-                "fold": fold,
-                "rho_train": rho_train,
-                "rho_eval": rho_eval,
-                "center": int(c),
-                "n": n_c,
-                "accuracy": c_acc,
-                "balanced_accuracy": c_bal_acc,
-            }
-        )
-    return rows
-
-
-def aggregate_h2_results(
-    eval_df: pd.DataFrame,
-    center_df: pd.DataFrame,
-    rhos: Sequence[float],
-    output_dir: Path,
-    figures_dir: Path,
-) -> dict[str, pd.DataFrame]:
-    """Generate summary tables, pivot matrices, and publication figures."""
-    mean_bal_acc_matrix = eval_df.pivot_table(
-        index="rho_train", columns="rho_eval", values="balanced_accuracy", aggfunc="mean"
-    )
-    mean_acc_matrix = eval_df.pivot_table(
-        index="rho_train", columns="rho_eval", values="accuracy", aggfunc="mean"
-    )
-    mean_bal_acc_matrix.to_csv(output_dir / "matrix_balanced_accuracy.csv")
-    mean_acc_matrix.to_csv(output_dir / "matrix_accuracy.csv")
-
-    summary_records = []
-    for rho_train in rhos:
-        for rho_eval in rhos:
-            subset = eval_df[
-                (eval_df["rho_train"] == rho_train) & (eval_df["rho_eval"] == rho_eval)
-            ]
-            if subset.empty:
-                continue
-            summary_records.append(
-                {
-                    "rho_train": rho_train,
-                    "rho_eval": rho_eval,
-                    "mean_accuracy": float(subset["accuracy"].mean()),
-                    "std_accuracy": float(subset["accuracy"].std()),
-                    "mean_balanced_accuracy": float(subset["balanced_accuracy"].mean()),
-                    "std_balanced_accuracy": float(subset["balanced_accuracy"].std()),
-                    "mean_loss": float(subset["loss"].mean()),
-                }
-            )
-    summary_by_condition = pd.DataFrame(summary_records)
-    summary_by_condition.to_csv(output_dir / "summary_by_condition.csv", index=False)
-
-    center_summary = (
-        center_df.groupby(["rho_train", "rho_eval", "center"])
-        .agg({"accuracy": ["mean", "std"], "balanced_accuracy": ["mean", "std"]})
-        .reset_index()
-    )
-    center_summary.to_csv(output_dir / "per_center_summary_by_condition.csv", index=False)
-
-    save_h2_figures(
-        mean_bal_acc_matrix=mean_bal_acc_matrix,
-        mean_acc_matrix=mean_acc_matrix,
-        summary_by_condition=summary_by_condition,
-        rhos=rhos,
-        figures_dir=figures_dir,
-    )
-
-    return {
-        "mean_bal_acc_matrix": mean_bal_acc_matrix,
-        "mean_acc_matrix": mean_acc_matrix,
-        "summary_by_condition": summary_by_condition,
-        "center_summary": center_summary,
-    }
-
-def _checkpoint_spec(
-    cfg: H2ExperimentConfig,
-    *,
-    fold: int,
-    rho_train: float,
-    run_seed: int,
-    epochs: int,
-) -> dict[str, Any]:
-    return {
-        "architecture": "ResNet-18",
-        "pretrained": cfg.pretrained,
-        "num_classes": cfg.num_classes,
-        "fold": fold,
-        "rho_train": round(float(rho_train), 4),
-        "run_seed": run_seed,
-        "epochs": epochs,
-        "batch_size": cfg.batch_size,
-        "learning_rate": cfg.learning_rate,
-        "weight_decay": cfg.weight_decay,
-    }
-def run_spurious_correlation_experiment(cfg: H2ExperimentConfig) -> dict[str, Any]:
-    """Execute the resume-safe, deterministically seeded H2 ERM matrix experiment."""
-    set_seed(cfg.seed, deterministic=cfg.deterministic)
-    device = resolve_device(cfg.device)
-
-    checkpoint_dir = cfg.output_dir / "checkpoints"
-    figures_dir = cfg.output_dir / "figures"
-    cfg.output_dir.mkdir(parents=True, exist_ok=True)
-    checkpoint_dir.mkdir(parents=True, exist_ok=True)
-    figures_dir.mkdir(parents=True, exist_ok=True)
-    write_run_manifest(
-        cfg.output_dir,
-        experiment="spurious_correlation_h2",
-        config=asdict(cfg),
-        seed=cfg.seed,
-        deterministic=cfg.deterministic,
-    )
-
-    active_folds = [cfg.folds[0]] if cfg.dry_run else list(cfg.folds)
-    active_rhos = list(cfg.rhos[:2]) if cfg.dry_run else list(cfg.rhos)
-    epochs = 1 if cfg.dry_run else cfg.epochs
-
-    # 1. Discover and validate expected sample CSVs
-    expected_csvs = [
-        cfg.h2_samples_dir / f"fold_{fold}_rho_{rho:.2f}_{part}.csv"
-        for fold in active_folds
-        for rho in active_rhos
-        for part in ("train", "val")
-    ]
-    missing_csvs = [p for p in expected_csvs if not p.is_file()]
-    if missing_csvs:
-        raise FileNotFoundError(
-            f"Missing {len(missing_csvs)} expected H2 sample CSV file(s) in "
-            f"{cfg.h2_samples_dir}. First missing: {missing_csvs[0]}"
-        )
-
-    integrity_records = []
-    unique_tar_members: set[str] = set()
-    for csv_path in expected_csvs:
-        df = validate_h2_csv(
-            csv_path,
-            centers=cfg.centers,
-            expected_rows=cfg.expected_rows_per_csv,
-            expected_per_center=cfg.expected_per_center,
-            expected_per_tumor=cfg.expected_per_tumor,
-        )
-        parts = csv_path.stem.split("_")
-        integrity_records.append(
-            {
-                "file": csv_path.name,
-                "fold": int(parts[1]),
-                "rho": float(parts[3]),
-                "partition": parts[4],
-                "rows": len(df),
-                "status": "PASS",
-            }
-        )
-        for _, row in df.iterrows():
-            unique_tar_members.add(make_tar_member_from_row(row))
-
-    pd.DataFrame(integrity_records).to_csv(
-        cfg.output_dir / "integrity_summary.csv", index=False
-    )
-
-    # 2. Optional fast local image cache
-    cache_dir: Path | None = None
-    if cfg.extract_cache and cfg.cache_dir is not None:
-        cache_dir = cfg.cache_dir
-        extracted = extract_tar_members_to_cache(
-            cfg.tar_path, unique_tar_members, cache_dir
-        )
-        print(
-            f"Local H2 cache ready: {len(unique_tar_members):,} required patches "
-            f"({extracted:,} newly extracted)."
-        )
-
-    transform = default_eval_transform()
-    criterion = nn.CrossEntropyLoss()
-
-    def _make_loader(csv_path: Path, *, is_train: bool, run_seed: int) -> DataLoader:
-        ds = PatchDataset(
-            pd.read_csv(csv_path),
-            tar_path=cfg.tar_path,
-            cache_dir=cache_dir,
-            transform=transform,
-            target_col="tumor",
-        )
-        return DataLoader(
-            ds,
-            batch_size=cfg.batch_size,
-            shuffle=is_train,
-            num_workers=cfg.num_workers,
-            pin_memory=(device.type == "cuda"),
-            persistent_workers=(cfg.num_workers > 0),
-            worker_init_fn=make_worker_init_fn(run_seed),
-            generator=make_generator(run_seed) if is_train else None,
-        )
-
-    # 3. Train/resume models with per-(fold, rho_train) deterministic seeding
-    eval_records: list[dict[str, Any]] = []
-    per_center_records: list[dict[str, Any]] = []
-    history_records: list[dict[str, Any]] = []
-    global_start = time.time()
-
-    for fold in active_folds:
-        for rho_train in active_rhos:
-            run_seed = derive_seed(cfg.seed, "h2_erm", fold, f"{rho_train:.2f}")
-            set_seed(run_seed, deterministic=cfg.deterministic)
-
-            ckpt_path = checkpoint_dir / f"fold_{fold}_rho_train_{rho_train:.2f}.pt"
-            train_csv = cfg.h2_samples_dir / f"fold_{fold}_rho_{rho_train:.2f}_train.csv"
-
-            model = TumorClassifier(
-                num_classes=cfg.num_classes,
-                pretrained=cfg.pretrained,
-            ).to(device)
-            spec = _checkpoint_spec(
-                cfg,
-                fold=fold,
-                rho_train=rho_train,
-                run_seed=run_seed,
-                epochs=epochs,
-            )
-            if ckpt_path.is_file():
-                print(
-                    f"[Resume] Fold {fold}, rho_train={rho_train:.2f} "
-                    f"(seed={run_seed}) from {ckpt_path}"
-                )
-                payload = load_checkpoint(ckpt_path, model, device, expected_spec= spec)
-                history = payload.get("history", [])
-            else:
-                print(
-                    f"[Train]  Fold {fold}, rho_train={rho_train:.2f} "
-                    f"(seed={run_seed})"
-                )
-                train_loader = _make_loader(train_csv, is_train=True, run_seed=run_seed)
-                optimizer = torch.optim.Adam(
-                    model.parameters(),
-                    lr=cfg.learning_rate,
-                    weight_decay=cfg.weight_decay,
-                )
-                history = []
-                for epoch in range(1, epochs + 1):
-                    metrics = train_one_epoch(
-                        model, train_loader, criterion, optimizer, device
-                    )
-                    row = {
-                        "fold": fold,
-                        "rho_train": rho_train,
-                        "run_seed": run_seed,
-                        "epoch": epoch,
-                        "train_loss": metrics["loss"],
-                        "train_acc": metrics["accuracy"],
-                        "epoch_time_sec": metrics["time_sec"],
-                    }
-                    history.append(row)
-                    print(
-                        f"  [Fold {fold} | rho_train={rho_train:.2f}] "
-                        f"Epoch {epoch}/{epochs} | Loss: {metrics['loss']:.4f} | "
-                        f"Acc: {metrics['accuracy']:.4f} | Time: {metrics['time_sec']:.1f}s"
-                    )
-                save_checkpoint(
-                    ckpt_path,
-                    model,
-                    metadata={
-                        "fold": fold,
-                        "rho_train": rho_train,
-                        "run_seed": run_seed,
-                        "epochs": epochs,
-                        "batch_size": cfg.batch_size,
-                        "learning_rate": cfg.learning_rate,
-                        "weight_decay": cfg.weight_decay,
-                        "architecture": "ResNet-18",
-                        **spec,
-                        "history": history,
-                    },
-                    expected_spec= spec,
-                )
-
-            history_records.extend(history)
-
-            for rho_eval in active_rhos:
-                eval_csv = cfg.h2_samples_dir / f"fold_{fold}_rho_{rho_eval:.2f}_val.csv"
-                val_loader = _make_loader(eval_csv, is_train=False, run_seed=run_seed)
-                eval_res = evaluate_classifier(model, val_loader, criterion, device)
-
-                eval_records.append(
-                    {
-                        "fold": fold,
-                        "rho_train": rho_train,
-                        "rho_eval": rho_eval,
-                        "run_seed": run_seed,
-                        "n": eval_res["n"],
-                        "loss": eval_res["loss"],
-                        "accuracy": eval_res["accuracy"],
-                        "balanced_accuracy": eval_res["balanced_accuracy"],
-                        "checkpoint_path": str(ckpt_path),
-                    }
-                )
-                per_center_records.extend(
-                    compute_per_center_metrics(
-                        eval_res,
-                        fold=fold,
-                        rho_train=rho_train,
-                        rho_eval=rho_eval,
-                        centers=cfg.centers,
-                    )
-                )
-
-            del model
-            gc.collect()
-            if device.type == "cuda":
-                torch.cuda.empty_cache()
-
-    eval_df = pd.DataFrame(eval_records)
-    center_df = pd.DataFrame(per_center_records)
-    history_df = pd.DataFrame(history_records)
-
-    eval_df.to_csv(cfg.output_dir / "evaluation_results.csv", index=False)
-    center_df.to_csv(cfg.output_dir / "per_center_results.csv", index=False)
-    history_df.to_csv(cfg.output_dir / "training_history.csv", index=False)
-
-    assert not eval_df.isnull().any().any(), "Evaluation results contain null values."
-    expected_eval_rows = len(active_folds) * len(active_rhos) * len(active_rhos)
-    assert len(eval_df) == expected_eval_rows, (
-        f"Expected {expected_eval_rows} evaluation rows, got {len(eval_df)}."
-    )
-
-    summaries = aggregate_h2_results(
-        eval_df=eval_df,
-        center_df=center_df,
-        rhos=active_rhos,
-        output_dir=cfg.output_dir,
-        figures_dir=figures_dir,
-    )
-
-    elapsed_min = (time.time() - global_start) / 60.0
-    print(f"H2 experiment completed in {elapsed_min:.2f} min. Outputs: {cfg.output_dir}")
-    return {
-        "eval_df": eval_df,
-        "center_df": center_df,
-        "history_df": history_df,
-        **summaries,
-    }
-def __post_init__(self) -> None:
+    def __post_init__(self):
         self.tar_path = Path(self.tar_path)
         self.h2_samples_dir = Path(self.h2_samples_dir)
         self.output_dir = Path(self.output_dir)
@@ -505,3 +90,350 @@ def __post_init__(self) -> None:
             raise ValueError("weight_decay must be non-negative")
         if self.num_workers < 0:
             raise ValueError("num_workers must be non-negative")
+
+
+def validate_h2_csv(
+    csv_path,
+    *,
+    centers=(0, 1, 2, 3, 4),
+    expected_rows=1000,
+    expected_per_center=200,
+    expected_per_tumor=500,
+):
+    df = pd.read_csv(csv_path)
+    if len(df) != expected_rows:
+        raise ValueError(f"{csv_path.name} has {len(df)} rows, expected {expected_rows}")
+
+    c_cnts = df["center"].value_counts().to_dict()
+    for c in centers:
+        if c_cnts.get(c, 0) != expected_per_center:
+            raise ValueError(f"{csv_path.name} center {c} has {c_cnts.get(c, 0)}, expected {expected_per_center}")
+
+    t_cnts = df["tumor"].value_counts().to_dict()
+    if t_cnts.get(0, 0) != expected_per_tumor or t_cnts.get(1, 0) != expected_per_tumor:
+        raise ValueError(f"{csv_path.name} bad tumor counts: {t_cnts}")
+
+    if "Unnamed: 0" in df.columns and df["Unnamed: 0"].duplicated().any():
+        raise ValueError(f"{csv_path.name} has duplicate row indices")
+    if "image_id" in df.columns and df["image_id"].duplicated().any():
+        raise ValueError(f"{csv_path.name} has duplicate image_id values")
+    if df.duplicated(subset=["patient", "node", "x_coord", "y_coord"]).any():
+        raise ValueError(f"{csv_path.name} has duplicate patch coords")
+
+    return df
+
+
+def compute_per_center_metrics(eval_results, *, fold, rho_train, rho_eval, centers=(0, 1, 2, 3, 4)):
+    preds = np.asarray(eval_results["preds"])
+    targets = np.asarray(eval_results["targets"])
+    c_arr = np.asarray(eval_results["centers"])
+
+    rows = []
+    for c in centers:
+        m = c_arr == c
+        n_c = int(m.sum())
+        if n_c == 0:
+            continue
+        c_preds = preds[m]
+        c_targs = targets[m]
+        c_acc = float(accuracy_score(c_targs, c_preds))
+        # balanced_accuracy can blow up if only one class shows up
+        try:
+            c_bal = float(balanced_accuracy_score(c_targs, c_preds))
+        except Exception:
+            c_bal = float("nan")
+        rows.append(
+            {
+                "fold": fold,
+                "rho_train": rho_train,
+                "rho_eval": rho_eval,
+                "center": int(c),
+                "n": n_c,
+                "accuracy": c_acc,
+                "balanced_accuracy": c_bal,
+            }
+        )
+    return rows
+
+
+def aggregate_h2_results(eval_df, center_df, rhos, output_dir, figures_dir):
+    bal_mat = eval_df.pivot_table(
+        index="rho_train", columns="rho_eval", values="balanced_accuracy", aggfunc="mean"
+    )
+    acc_mat = eval_df.pivot_table(
+        index="rho_train", columns="rho_eval", values="accuracy", aggfunc="mean"
+    )
+    bal_mat.to_csv(output_dir / "matrix_balanced_accuracy.csv")
+    acc_mat.to_csv(output_dir / "matrix_accuracy.csv")
+
+    recs = []
+    for r_tr in rhos:
+        for r_ev in rhos:
+            sub = eval_df[(eval_df["rho_train"] == r_tr) & (eval_df["rho_eval"] == r_ev)]
+            if sub.empty:
+                continue
+            recs.append(
+                {
+                    "rho_train": r_tr,
+                    "rho_eval": r_ev,
+                    "mean_accuracy": float(sub["accuracy"].mean()),
+                    "std_accuracy": float(sub["accuracy"].std()),
+                    "mean_balanced_accuracy": float(sub["balanced_accuracy"].mean()),
+                    "std_balanced_accuracy": float(sub["balanced_accuracy"].std()),
+                    "mean_loss": float(sub["loss"].mean()),
+                }
+            )
+    cond_df = pd.DataFrame(recs)
+    cond_df.to_csv(output_dir / "summary_by_condition.csv", index=False)
+
+    center_sum = (
+        center_df.groupby(["rho_train", "rho_eval", "center"])
+        .agg({"accuracy": ["mean", "std"], "balanced_accuracy": ["mean", "std"]})
+        .reset_index()
+    )
+    center_sum.to_csv(output_dir / "per_center_summary_by_condition.csv", index=False)
+
+    save_h2_figures(
+        mean_bal_acc_matrix=bal_mat,
+        mean_acc_matrix=acc_mat,
+        summary_by_condition=cond_df,
+        rhos=rhos,
+        figures_dir=figures_dir,
+    )
+
+    out = {
+        "mean_bal_acc_matrix": bal_mat,
+        "mean_acc_matrix": acc_mat,
+        "summary_by_condition": cond_df,
+        "center_summary": center_sum,
+    }
+    return out
+
+
+def _checkpoint_spec(cfg, *, fold, rho_train, run_seed, epochs):
+    return {
+        "architecture": "ResNet-18",
+        "pretrained": cfg.pretrained,
+        "num_classes": cfg.num_classes,
+        "fold": fold,
+        "rho_train": round(float(rho_train), 4),
+        "run_seed": run_seed,
+        "epochs": epochs,
+        "batch_size": cfg.batch_size,
+        "learning_rate": cfg.learning_rate,
+        "weight_decay": cfg.weight_decay,
+    }
+
+
+def run_spurious_correlation_experiment(cfg):
+    set_seed(cfg.seed, deterministic=cfg.deterministic)
+    device = resolve_device(cfg.device)
+
+    ckpt_dir = cfg.output_dir / "checkpoints"
+    fig_dir = cfg.output_dir / "figures"
+    cfg.output_dir.mkdir(parents=True, exist_ok=True)
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    fig_dir.mkdir(parents=True, exist_ok=True)
+    write_run_manifest(
+        cfg.output_dir,
+        experiment="spurious_correlation_h2",
+        config=asdict(cfg),
+        seed=cfg.seed,
+        deterministic=cfg.deterministic,
+    )
+
+    if cfg.dry_run:
+        active_folds = [cfg.folds[0]]
+        active_rhos = list(cfg.rhos[:2])
+        epochs = 1
+    else:
+        active_folds = list(cfg.folds)
+        active_rhos = list(cfg.rhos)
+        epochs = cfg.epochs
+
+    csvs = [
+        cfg.h2_samples_dir / f"fold_{f}_rho_{r:.2f}_{part}.csv"
+        for f in active_folds
+        for r in active_rhos
+        for part in ("train", "val")
+    ]
+    missing = [p for p in csvs if not p.is_file()]
+    if missing:
+        raise FileNotFoundError(f"missing {len(missing)} H2 csv(s) in {cfg.h2_samples_dir}, first: {missing[0]}")
+
+    int_recs = []
+    tar_members = set()
+    for p in csvs:
+        df = validate_h2_csv(
+            p,
+            centers=cfg.centers,
+            expected_rows=cfg.expected_rows_per_csv,
+            expected_per_center=cfg.expected_per_center,
+            expected_per_tumor=cfg.expected_per_tumor,
+        )
+        parts = p.stem.split("_")
+        int_recs.append(
+            {
+                "file": p.name,
+                "fold": int(parts[1]),
+                "rho": float(parts[3]),
+                "partition": parts[4],
+                "rows": len(df),
+                "status": "PASS",
+            }
+        )
+        for _, row in df.iterrows():
+            tar_members.add(make_tar_member_from_row(row))
+
+    pd.DataFrame(int_recs).to_csv(cfg.output_dir / "integrity_summary.csv", index=False)
+
+    cache_dir = None
+    if cfg.extract_cache and cfg.cache_dir is not None:
+        cache_dir = cfg.cache_dir
+        n_ext = extract_tar_members_to_cache(cfg.tar_path, tar_members, cache_dir)
+        print(f"H2 cache ready: {len(tar_members):,} patches ({n_ext:,} newly extracted)")
+
+    tfm = default_eval_transform()
+    crit = nn.CrossEntropyLoss()
+
+    def _make_loader(csv_path, *, is_train, run_seed):
+        ds = PatchDataset(
+            pd.read_csv(csv_path),
+            tar_path=cfg.tar_path,
+            cache_dir=cache_dir,
+            transform=tfm,
+            target_col="tumor",
+        )
+        return DataLoader(
+            ds,
+            batch_size=cfg.batch_size,
+            shuffle=is_train,
+            num_workers=cfg.num_workers,
+            pin_memory=(device.type == "cuda"),
+            persistent_workers=(cfg.num_workers > 0),
+            worker_init_fn=make_worker_init_fn(run_seed),
+            generator=make_generator(run_seed) if is_train else None,
+        )
+
+    eval_recs = []
+    center_recs = []
+    hist_recs = []
+    t0 = time.time()
+
+    for fold in active_folds:
+        for rho_train in active_rhos:
+            run_seed = derive_seed(cfg.seed, "h2_erm", fold, f"{rho_train:.2f}")
+            set_seed(run_seed, deterministic=cfg.deterministic)
+
+            ckpt_path = ckpt_dir / f"fold_{fold}_rho_train_{rho_train:.2f}.pt"
+            train_csv = cfg.h2_samples_dir / f"fold_{fold}_rho_{rho_train:.2f}_train.csv"
+
+            model = TumorClassifier(num_classes=cfg.num_classes, pretrained=cfg.pretrained).to(device)
+            spec = _checkpoint_spec(
+                cfg,
+                fold=fold,
+                rho_train=rho_train,
+                run_seed=run_seed,
+                epochs=epochs,
+            )
+
+            # reuse ckpt if it alredy exists
+            if ckpt_path.is_file():
+                print(f"[resume] fold={fold} rho_train={rho_train:.2f} seed={run_seed} <- {ckpt_path}")
+                payload = load_checkpoint(ckpt_path, model, device, expected_spec=spec)
+                history = payload.get("history", [])
+            else:
+                print(f"[train] fold={fold} rho_train={rho_train:.2f} seed={run_seed}")
+                tr_loader = _make_loader(train_csv, is_train=True, run_seed=run_seed)
+                opt = torch.optim.Adam(
+                    model.parameters(),
+                    lr=cfg.learning_rate,
+                    weight_decay=cfg.weight_decay,
+                )
+                history = []
+                for ep in range(1, epochs + 1):
+                    m = train_one_epoch(model, tr_loader, crit, opt, device)
+                    row = {
+                        "fold": fold,
+                        "rho_train": rho_train,
+                        "run_seed": run_seed,
+                        "epoch": ep,
+                        "train_loss": m["loss"],
+                        "train_acc": m["accuracy"],
+                        "epoch_time_sec": m["time_sec"],
+                    }
+                    history.append(row)
+                    print(
+                        f"  fold {fold} rho={rho_train:.2f} | ep {ep}/{epochs} "
+                        f"loss={m['loss']:.4f} acc={m['accuracy']:.4f} ({m['time_sec']:.1f}s)"
+                    )
+                save_checkpoint(
+                    ckpt_path,
+                    model,
+                    metadata={**spec, "history": history},
+                    expected_spec=spec,
+                )
+
+            hist_recs.extend(history)
+
+            for rho_eval in active_rhos:
+                eval_csv = cfg.h2_samples_dir / f"fold_{fold}_rho_{rho_eval:.2f}_val.csv"
+                va_loader = _make_loader(eval_csv, is_train=False, run_seed=run_seed)
+                ev = evaluate_classifier(model, va_loader, crit, device)
+
+                eval_recs.append(
+                    {
+                        "fold": fold,
+                        "rho_train": rho_train,
+                        "rho_eval": rho_eval,
+                        "run_seed": run_seed,
+                        "n": ev["n"],
+                        "loss": ev["loss"],
+                        "accuracy": ev["accuracy"],
+                        "balanced_accuracy": ev["balanced_accuracy"],
+                        "checkpoint_path": str(ckpt_path),
+                    }
+                )
+                center_recs.extend(
+                    compute_per_center_metrics(
+                        ev,
+                        fold=fold,
+                        rho_train=rho_train,
+                        rho_eval=rho_eval,
+                        centers=cfg.centers,
+                    )
+                )
+
+            del model
+            gc.collect()
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+
+    eval_df = pd.DataFrame(eval_recs)
+    center_df = pd.DataFrame(center_recs)
+    hist_df = pd.DataFrame(hist_recs)
+
+    eval_df.to_csv(cfg.output_dir / "evaluation_results.csv", index=False)
+    center_df.to_csv(cfg.output_dir / "per_center_results.csv", index=False)
+    hist_df.to_csv(cfg.output_dir / 'training_history.csv', index=False)
+
+    assert not eval_df.isnull().any().any(), "null values in eval_df"
+    n_expected = len(active_folds) * len(active_rhos) * len(active_rhos)
+    assert len(eval_df) == n_expected, f"expected {n_expected} eval rows, got {len(eval_df)}"
+
+    sums = aggregate_h2_results(
+        eval_df=eval_df,
+        center_df=center_df,
+        rhos=active_rhos,
+        output_dir=cfg.output_dir,
+        figures_dir=fig_dir,
+    )
+
+    mins = (time.time() - t0) / 60.0
+    print(f"H2 done in {mins:.2f} min -> {cfg.output_dir}")
+    return {
+        "eval_df": eval_df,
+        "center_df": center_df,
+        "history_df": hist_df,
+        **sums,
+    }
