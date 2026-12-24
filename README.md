@@ -1,5 +1,5 @@
 # camelyon17-robustness
-
+[![Vibe score](https://isvibecoded.com/api/badge?repo=s-sana-sharifi/CAMELYON17-robustness)](https://isvibecoded.com/s-sana-sharifi/CAMELYON17-robustness)
 Code for looking at hospital-specific spurious correlations and distribution shift on CAMELYON17-WILDS.
 
 ## setup
