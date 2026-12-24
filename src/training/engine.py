@@ -1,127 +1,117 @@
-
-from __future__ import annotations
-
 import time
+import json
+import hashlib
 from pathlib import Path
-from typing import Any
 
 import torch
 import torch.nn as nn
 from sklearn.metrics import accuracy_score, balanced_accuracy_score
-from torch.utils.data import DataLoader
 
-import hashlib 
-import json
-def checkpoint_fingerprint(spec: dict[str, Any]) -> str:
+
+def checkpoint_fingerprint(spec):
     raw = json.dumps(spec, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:16]
 
-def resolve_device(device: str | None = None) -> torch.device:
-    """Return the requested torch.device, defaulting to CUDA if available."""
+
+def resolve_device(device=None):
     if device is not None:
         return torch.device(device)
-    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if torch.cuda.is_available():
+        return torch.device('cuda')
+    return torch.device("cpu")
 
 
-def train_one_epoch(
-    model: nn.Module,
-    loader: DataLoader,
-    criterion: nn.Module,
-    optimizer: torch.optim.Optimizer,
-    device: torch.device,
-) -> dict[str, float]:
-    """Run a single training epoch over a dict-yielding DataLoader."""
+def train_one_epoch(model, loader, criterion, optimizer, device):
     model.train()
-    start = time.time()
-    running_loss = 0.0
+    t0 = time.time()
+    tot_loss = 0.0
     correct = 0
-    total = 0
+    n = 0
 
     for batch in loader:
-        images = batch["image"].to(device, non_blocking=True)
-        targets = batch["target"].to(device, non_blocking=True)
+        imgs = batch["image"].to(device, non_blocking=True)
+        targs = batch['target'].to(device, non_blocking=True)
 
         optimizer.zero_grad(set_to_none=True)
-        logits = model(images)
-        loss = criterion(logits, targets)
+        logits = model(imgs)
+        loss = criterion(logits, targs)
         loss.backward()
         optimizer.step()
 
-        batch_size = targets.size(0)
-        running_loss += loss.item() * batch_size
+        bs = targs.size(0)
+        tot_loss += loss.item() * bs
         preds = logits.argmax(dim=1)
-        correct += (preds == targets).sum().item()
-        total += batch_size
+        correct += (preds == targs).sum().item()
+        n += bs
 
-    return {
-        "loss": running_loss / total if total > 0 else 0.0,
-        "accuracy": correct / total if total > 0 else 0.0,
-        "time_sec": time.time() - start,
+    if n > 0:
+        avg_loss = tot_loss / n
+        acc = correct / n
+    else:
+        avg_loss = 0.0
+        acc = 0.0
+
+    res = {
+        "loss": avg_loss,
+        "accuracy": acc,
+        "time_sec": time.time() - t0,
     }
+    return res
 
 
-def evaluate_classifier(
-    model: nn.Module,
-    loader: DataLoader,
-    criterion: nn.Module,
-    device: torch.device,
-) -> dict[str, Any]:
-    """Evaluate a classifier and return loss, accuracy, balanced accuracy, and raw predictions."""
+def evaluate_classifier(model, loader, criterion, device):
     model.eval()
-    running_loss = 0.0
-    all_preds: list[int] = []
-    all_targets: list[int] = []
-    all_centers: list[int] = []
+    tot_loss = 0.0
+    preds_all = []
+    targs_all = []
+    centers_all = []
 
     with torch.inference_mode():
         for batch in loader:
-            images = batch["image"].to(device, non_blocking=True)
-            targets = batch["target"].to(device, non_blocking=True)
+            imgs = batch["image"].to(device, non_blocking=True)
+            targs = batch["target"].to(device, non_blocking=True)
 
-            logits = model(images)
-            loss = criterion(logits, targets)
+            logits = model(imgs)
+            loss = criterion(logits, targs)
 
-            running_loss += loss.item() * targets.size(0)
+            tot_loss += loss.item() * targs.size(0)
             preds = logits.argmax(dim=1)
 
-            all_preds.extend(preds.cpu().tolist())
-            all_targets.extend(targets.cpu().tolist())
+            preds_all.extend(preds.cpu().tolist())
+            targs_all.extend(targs.cpu().tolist())
             if "center" in batch:
-                all_centers.extend(batch["center"].tolist())
+                centers_all.extend(batch["center"].tolist())
 
-    total = len(all_targets)
-    avg_loss = running_loss / total if total > 0 else 0.0
-    acc = float(accuracy_score(all_targets, all_preds)) if total > 0 else float("nan")
-    try:
-        bal_acc = (
-            float(balanced_accuracy_score(all_targets, all_preds))
-            if total > 0
-            else float("nan")
-        )
-    except Exception:
+    n = len(targs_all)
+    if n > 0:
+        avg_loss = tot_loss / n
+        acc = float(accuracy_score(targs_all, preds_all))
+        # can fail if only one class shows up in split
+        try:
+            bal_acc = float(balanced_accuracy_score(targs_all, preds_all))
+        except Exception:
+            bal_acc = float("nan")
+    else:
+        avg_loss = 0.0
+        acc = float("nan")
         bal_acc = float("nan")
 
-    return {
-        "n": total,
+    out = {
+        "n": n,
         "loss": avg_loss,
         "accuracy": acc,
         "balanced_accuracy": bal_acc,
-        "preds": all_preds,
-        "targets": all_targets,
-        "centers": all_centers,
+        "preds": preds_all,
+        "targets": targs_all,
+        "centers": centers_all,
     }
+    return out
 
 
-def save_checkpoint(
-    path: str | Path,
-    model: nn.Module,
-    metadata: dict[str, Any],
-    *,
-    expected_spec: dict[str, Any] | None = None,
-) -> None:
-    ckpt_path = Path(path)
-    ckpt_path.parent.mkdir(parents=True, exist_ok=True)
-    payload: dict[str, Any] = {
+def save_checkpoint(path, model, metadata, *, expected_spec=None):
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
         "model_state_dict": model.state_dict(),
         "timestamp": time.time(),
         **metadata,
@@ -129,33 +119,24 @@ def save_checkpoint(
     if expected_spec is not None:
         payload["config_spec"] = expected_spec
         payload["config_hash"] = checkpoint_fingerprint(expected_spec)
-    torch.save(payload, ckpt_path)
+    torch.save(payload, p)
 
 
+def load_checkpoint(path, model, device, *, expected_spec=None):
+    p = Path(path)
+    if not p.is_file():
+        raise FileNotFoundError(f"checkpoint not found: {p}")
 
-def load_checkpoint(
-    path: str | Path,
-    model: nn.Module,
-    device: torch.device,
-    *,
-    expected_spec: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    ckpt_path = Path(path)
-    if not ckpt_path.is_file():
-        raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
-
-    payload = torch.load(ckpt_path, map_location=device, weights_only=False)
+    # weights_only=False needed for metdata dict on newer torch
+    payload = torch.load(p, map_location=device, weights_only=False)
     if not isinstance(payload, dict) or "model_state_dict" not in payload:
-        raise ValueError(f"Invalid checkpoint structure in {ckpt_path}")
+        raise ValueError(f"invalid checkpoint in {p}")
 
     if expected_spec is not None:
-        expected_hash = checkpoint_fingerprint(expected_spec)
-        stored_hash = payload.get("config_hash")
-        if stored_hash != expected_hash:
-            raise ValueError(
-                f"Checkpoint config mismatch for {ckpt_path.name}: "
-                f"expected {expected_hash}, found {stored_hash}"
-            )
+        exp_hash = checkpoint_fingerprint(expected_spec)
+        got_hash = payload.get("config_hash")
+        if got_hash != exp_hash:
+            raise ValueError(f"config mismatch for {p.name}: expected {exp_hash}, got {got_hash}")
 
     model.load_state_dict(payload["model_state_dict"], strict=True)
     model.to(device)
