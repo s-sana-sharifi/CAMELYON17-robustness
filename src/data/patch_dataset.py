@@ -1,12 +1,6 @@
-"""Unified PyTorch Dataset for sampled CAMELYON17 metadata tables."""
-
-from __future__ import annotations
-
 import io
 import tarfile
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pandas as pd
 from PIL import Image
@@ -19,99 +13,99 @@ IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
 
 
-def default_eval_transform() -> transforms.Compose:
-    """Standard ImageNet normalization transform used across probe and ERM runs."""
-    return transforms.Compose(
-        [
-            transforms.ToTensor(),
-            transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
-        ]
-    )
+def default_eval_transform():
+    t = transforms.Compose([
+        transforms.ToTensor(),
+        transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
+    ])
+    return t
 
 
 class PatchDataset(Dataset):
-    """Loads CAMELYON17 patches for an arbitrary metadata DataFrame.
-
-    Reads from ``cache_dir`` when the extracted patch exists locally, and
-    transparently falls back to ``tar_path`` otherwise.
-    """
-
     def __init__(
         self,
-        metadata: pd.DataFrame,
+        metadata,
         *,
-        tar_path: str | Path | None = None,
-        cache_dir: str | Path | None = None,
-        transform: Callable[[Image.Image], Any] | None = None,
-        target_col: str = "tumor",
-        tar_prefix: str = DEFAULT_TAR_PREFIX,
-    ) -> None:
+        tar_path=None,
+        cache_dir=None,
+        transform=None,
+        target_col="tumor",
+        tar_prefix=DEFAULT_TAR_PREFIX,
+    ):
         if tar_path is None and cache_dir is None:
-            raise ValueError("Provide at least one of `tar_path` or `cache_dir`.")
+            raise ValueError("need at least one of tar_path or cache_dir")
 
         self.metadata = metadata.reset_index(drop=True)
-        self.tar_path = Path(tar_path) if tar_path is not None else None
-        self.cache_dir = Path(cache_dir) if cache_dir is not None else None
+        if tar_path is not None:
+            self.tar_path = Path(tar_path)
+        else:
+            self.tar_path = None
+
+        if cache_dir is not None:
+            self.cache_dir = Path(cache_dir)
+        else:
+            self.cache_dir = None
+
         self.transform = transform
         self.target_col = target_col
         self.tar_prefix = tar_prefix
-        self._tar: tarfile.TarFile | None = None
+        self._tar = None
 
-    def __len__(self) -> int:
+    def __len__(self):
         return len(self.metadata)
 
-    def _get_tar(self) -> tarfile.TarFile:
+    def _get_tar(self):
         if self.tar_path is None:
-            raise RuntimeError("No tar_path configured for fallback image loading.")
+            raise RuntimeError("no tar_path set for fallback")
         if self._tar is None:
             self._tar = tarfile.open(self.tar_path, "r")
         return self._tar
 
-    def _load_image(self, member_name: str) -> Image.Image:
+    def _load_image(self, member_name):
         if self.cache_dir is not None:
-            cached = self.cache_dir / member_name
-            if cached.is_file():
-                with Image.open(cached) as img:
-                    return img.convert("RGB")
+            p = self.cache_dir / member_name
+            if p.is_file():
+                with Image.open(p) as im:
+                    return im.convert("RGB")
 
+        # fallback to reading directly from tar
         tar = self._get_tar()
-        member = tar.getmember(member_name)
-        file_obj = tar.extractfile(member)
-        if file_obj is None:
-            raise FileNotFoundError(
-                f"Could not extract {member_name} from archive {self.tar_path}."
-            )
-        return Image.open(io.BytesIO(file_obj.read())).convert("RGB")
+        m = tar.getmember(member_name)
+        f = tar.extractfile(m)
+        if f is None:
+            raise FileNotFoundError(f"could not extract {member_name} from {self.tar_path}")
+        img = Image.open(io.BytesIO(f.read())).convert("RGB")
+        return img
 
-    def __getitem__(self, index: int) -> dict[str, Any]:
+    def __getitem__(self, index):
         row = self.metadata.iloc[index]
         member_name = make_tar_member_from_row(row, prefix=self.tar_prefix)
-        image = self._load_image(member_name)
+        img = self._load_image(member_name)
 
         if self.transform is not None:
-            image = self.transform(image)
+            img = self.transform(img)
 
-        item: dict[str, Any] = {
-            "image": image,
+        out = {
+            "image": img,
             "target": int(row[self.target_col]),
-            "center": int(row["center"]),
+            'center': int(row["center"]),
             "patient": int(row["patient"]),
         }
         if "tumor" in row:
-            item["tumor"] = int(row["tumor"])
-        return item
+            out["tumor"] = int(row["tumor"])
+        return out
 
-    def close(self) -> None:
+    def close(self):
         if self._tar is not None:
             try:
                 self._tar.close()
             finally:
                 self._tar = None
 
-    def __del__(self) -> None:
+    def __del__(self):
         self.close()
 
-    def __getstate__(self) -> dict[str, Any]:
-        state = self.__dict__.copy()
-        state["_tar"] = None
-        return state
+    def __getstate__(self):
+        st = self.__dict__.copy()
+        st["_tar"] = None
+        return st

@@ -1,28 +1,12 @@
-"""CAMELYON17-WILDS data loading, sampling, and auditing."""
-
-from src.data.dataset import Camelyon17Dataset
-from src.data.patch_dataset import PatchDataset, default_eval_transform
-from src.data.sampling import sample_patches_by_patient
-from src.data.splits import (
+from .dataset import Camelyon17Dataset
+from .patch_dataset import PatchDataset, default_eval_transform
+from .sampling import sample_patches_by_patient
+from .splits import (
+    VAL_CENTER,
+    TEST_CENTER,
+    SPLIT_TO_ID,
     CENTER_NAMES,
     LABEL_NAMES,
-    SPLIT_TO_ID,
-    TEST_CENTER,
-    VAL_CENTER,
-    assign_official_split_ids,
     canonicalize_split,
+    assign_official_split_ids,
 )
-
-__all__ = [
-    "CENTER_NAMES",
-    "LABEL_NAMES",
-    "SPLIT_TO_ID",
-    "TEST_CENTER",
-    "VAL_CENTER",
-    "Camelyon17Dataset",
-    "PatchDataset",
-    "assign_official_split_ids",
-    "canonicalize_split",
-    "default_eval_transform",
-    "sample_patches_by_patient",
-]
