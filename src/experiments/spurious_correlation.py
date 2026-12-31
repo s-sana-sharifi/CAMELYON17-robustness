@@ -2,7 +2,7 @@ import gc
 import time
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
-
+import hashlib
 import numpy as np
 import pandas as pd
 import torch
@@ -218,7 +218,10 @@ def aggregate_h2_results(eval_df, center_df, rhos, output_dir, figures_dir):
     return out
 
 
-def _checkpoint_spec(cfg, *, fold, rho_train, run_seed, epochs):
+def _file_sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+def _checkpoint_spec(cfg, *, fold, rho_train, run_seed, epochs, train_csv):
     return {
         "architecture": "ResNet-18",
         "pretrained": cfg.pretrained,
@@ -230,6 +233,7 @@ def _checkpoint_spec(cfg, *, fold, rho_train, run_seed, epochs):
         "batch_size": cfg.batch_size,
         "learning_rate": cfg.learning_rate,
         "weight_decay": cfg.weight_decay,
+        "train_csv_sha256": _file_sha256(train_csv),
     }
 
 
@@ -358,6 +362,7 @@ def run_spurious_correlation_experiment(cfg):
                 rho_train=rho_train,
                 run_seed=run_seed,
                 epochs=epochs,
+                train_csv=train_csv,
             )
 
             # reuse ckpt if it alredy exists

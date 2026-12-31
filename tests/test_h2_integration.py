@@ -134,14 +134,24 @@ def test_h2_end_to_end_resume_and_guard(tmp_path, monkeypatch):
         assert (out_dir / "figures" / f"{stem}.png").is_file()
         assert (out_dir / "figures" / f"{stem}.pdf").is_file()
 
-    # second run should reuse ckpts, not retrain
     def _no_retrain(*args, **kwargs):
         raise AssertionError("train_one_epoch should not run on resume")
 
     monkeypatch.setattr(sc, "train_one_epoch", _no_retrain)
     second = run_spurious_correlation_experiment(cfg)
     pd.testing.assert_frame_equal(first["eval_df"], second["eval_df"])
+        # changing the training CSV should invalidate the checkpoint
+    train_csv = samples_dir / "fold_0_rho_0.50_train.csv"
+    original_df = pd.read_csv(train_csv)
 
+    changed_df = original_df.copy()
+    changed_df.loc[0, "image_id"] += 100000
+    changed_df.to_csv(train_csv, index=False)
+
+    with pytest.raises(ValueError, match="config mismatch"):
+        run_spurious_correlation_experiment(cfg)
+
+    original_df.to_csv(train_csv, index=False)
     bad_cfg = H2ExperimentConfig(
         tar_path=tar_path,
         h2_samples_dir=samples_dir,
