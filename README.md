@@ -2,35 +2,28 @@
 
 Code for looking at hospital-specific spurious correlations and distribution shift on CAMELYON17-WILDS.
 
-## setup
+## Research Questions
 
-```bash
-pip install -e ".[dev]"
-pytest
-```
+This project investigates how distribution shifts and
+spurious correlations affect model generalization
+in computational pathology.
 
-## Experiments
+### H1: Hospital Distribution Shift
 
-### Dataset audit
+How does model performance change when training
+and evaluation data come from different hospitals?
 
-```bash
-python -m scripts.run_dataset_audit --tar-path data/camelyon17_v1.0.tar --output-dir outputs/dataset_audit
-```
+### H2: Spurious Correlation and Generalization
 
-### Hospital probe (H1, 5-fold patient CV)
+How does the strength of hospital-associated
+spurious correlations during training affect
+model performance under different evaluation
+correlation strengths? 
 
-```bash
-python -m scripts.run_hospital_probe --config configs/hospital_probe.yaml
-```
+## Results
 
-### Spurious correlation matrix (H2)
+The experimental pipeline is under development.
 
-Expects pre-sampled per-fold CSVs in `results/h2_samples/` (`fold_<k>_rho_<val>_{train,val}.csv`), generated with `sample_with_center_tumor_alignment` in `src/experiments/spurious.py` on patient-disjoint train/val splits.
-
-```bash
-# quick test (1 fold, 1 epch)
-python -m scripts.run_spurious_correlation --config configs/spurious_correlation.yaml --dry-run
-
-# full run (20 models, resumes if stopped)
-python -m scripts.run_spurious_correlation --config configs/spurious_correlation.yaml
-```
+Quantitative results and figures will be added
+after completing the experiments and validating
+the evaluation protocol.
