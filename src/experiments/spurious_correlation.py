@@ -38,12 +38,12 @@ class H2ExperimentConfig:
     output_dir: Path
     cache_dir: Path | None = None
     extract_cache: bool = True
-    folds: list[int] = field(default_factory=lambda: [0, 1, 2, 3, 4])
+    repetitions: int = 5
     rhos: list[float] = field(default_factory=lambda: [0.50, 0.75, 0.90, 1.00])
-    centers: list[int] = field(default_factory=lambda: [0, 1, 2, 3, 4])
-    expected_rows_per_csv: int = 1000
+    centers: list[int] = field(default_factory=lambda: [0, 3, 4])
+    expected_rows_per_csv: int = 600
     expected_per_center: int = 200
-    expected_per_tumor: int = 500
+    expected_per_tumor: int = 300
     pretrained: bool = False
     num_classes: int = 2
     epochs: int = 5
@@ -60,38 +60,34 @@ class H2ExperimentConfig:
         self.tar_path = Path(self.tar_path)
         self.h2_samples_dir = Path(self.h2_samples_dir)
         self.output_dir = Path(self.output_dir)
+
         if self.cache_dir is not None:
             self.cache_dir = Path(self.cache_dir)
 
         if self.extract_cache and self.cache_dir is None:
             raise ValueError("cache_dir must be set when extract_cache is True")
-        if not self.folds or len(set(self.folds)) != len(self.folds):
-            raise ValueError("folds must be non-empty and unique")
+        if self.repetitions <= 0:
+            raise ValueError("repetitions must be positive")
         if not self.rhos or len(set(self.rhos)) != len(self.rhos):
             raise ValueError("rhos must be non-empty and unique")
-        if any(not (0.5 <= r <= 1.0) for r in self.rhos):
+        if any(not 0.5 <= r <= 1.0 for r in self.rhos):
             raise ValueError("all rho values must lie in [0.5, 1.0]")
-        if not self.centers or len(set(self.centers)) != len(self.centers):
-            raise ValueError("centers must be non-empty and unique")
+        if self.centers != [0, 3, 4]:
+            raise ValueError("H2 training centers must be [0, 3, 4]")
         if self.expected_per_center <= 0 or self.expected_per_tumor <= 0:
-            raise ValueError("expected_per_center and expected_per_tumor must be positive")
+            raise ValueError("expected sample counts must be positive")
         if self.expected_rows_per_csv != len(self.centers) * self.expected_per_center:
-            raise ValueError("expected_rows_per_csv must equal len(centers) * expected_per_center")
+            raise ValueError("expected_rows_per_csv must equal centers * expected_per_center")
         if self.expected_rows_per_csv != 2 * self.expected_per_tumor:
-            raise ValueError("expected_rows_per_csv must equal 2 * expected_per_tumor")
+            raise ValueError("training samples must be balanced across tumor classes")
         if self.num_classes < 2:
             raise ValueError("num_classes must be at least 2")
-        if self.epochs <= 0:
-            raise ValueError("epochs must be positive")
-        if self.batch_size <= 0:
-            raise ValueError("batch_size must be positive")
-        if self.learning_rate <= 0:
-            raise ValueError("learning_rate must be positive")
-        if self.weight_decay < 0:
-            raise ValueError("weight_decay must be non-negative")
+        if self.epochs <= 0 or self.batch_size <= 0:
+            raise ValueError("epochs and batch_size must be positive")
+        if self.learning_rate <= 0 or self.weight_decay < 0:
+            raise ValueError("invalid optimizer settings")
         if self.num_workers < 0:
             raise ValueError("num_workers must be non-negative")
-
 
 def validate_h2_csv(
     csv_path,
